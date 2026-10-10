@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- かずあそびボード v1.14 -->
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
@@ -69,6 +70,25 @@
     }
     .pulse-purple {
       animation: pulse-glowing-purple 1.5s infinite ease-in-out;
+    }
+
+    /* 結果発表の式：読み上げ中の部分をハイライト */
+    .eq-part {
+      display: inline-block;
+      padding: 0 0.15em;
+      border-radius: 0.5rem;
+      transition: transform 0.25s ease, background-color 0.25s ease, box-shadow 0.25s ease;
+    }
+    .eq-highlight {
+      transform: scale(1.35);
+      background-color: #fef3c7;
+      box-shadow: 0 0 0 3px #fbbf24, 0 0 14px rgba(251, 191, 36, 0.8);
+      animation: eq-pop 0.5s ease;
+    }
+    @keyframes eq-pop {
+      0% { transform: scale(1); }
+      60% { transform: scale(1.5); }
+      100% { transform: scale(1.35); }
     }
 
     /* 煙や雲のゆらゆら */
@@ -159,7 +179,7 @@
               </div>
               
               <p id="levelDescription" class="text-xs text-amber-700 font-semibold mt-3">1〜5この ビー玉が ランダムに おちてくるよ！</p>
-              <p class="text-[10px] text-amber-600/70 font-bold mt-2 tracking-wide">v1.13</p>
+              <p class="text-[10px] text-amber-600/70 font-bold mt-2 tracking-wide">v1.14</p>
             </div>
           </div>
 
@@ -515,6 +535,79 @@
 
         osc.start();
         osc.stop(audioCtx.currentTime + 0.12);
+      } catch (e) {}
+    }
+
+    // --- 音声読み上げ (Web Speech API) ---
+    const NUMBER_READINGS_JA = ['ぜろ', 'いち', 'に', 'さん', 'よん', 'ご', 'ろく', 'なな', 'はち', 'きゅう', 'じゅう'];
+    let speechToken = 0;
+
+    function readNumberJa(n) {
+      return n >= 0 && n <= 10 ? NUMBER_READINGS_JA[n] : String(n);
+    }
+
+    function speakJa(text, onEnd = () => {}) {
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        onEnd();
+      };
+      // 読み上げ終了イベントが来ない環境向けのフォールバック（読み上げ開始から計測）
+      const fallbackTime = 1500 + text.length * 400;
+
+      try {
+        if (!window.speechSynthesis) {
+          setTimeout(finish, fallbackTime);
+          return;
+        }
+        let started = false;
+        const voice = (speechSynthesis.getVoices() || []).find(v => v.lang && v.lang.startsWith('ja')) || null;
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'ja-JP';
+        utterance.rate = 0.9;
+        utterance.pitch = 1.2;
+        if (voice) utterance.voice = voice;
+        utterance.onstart = () => {
+          started = true;
+          setTimeout(finish, fallbackTime);
+        };
+        utterance.onend = finish;
+        utterance.onerror = finish;
+        speechSynthesis.speak(utterance);
+        // 読み上げが始まらない（ブロックされた等）場合も先へ進める
+        setTimeout(() => {
+          if (!started) finish();
+        }, 4000);
+      } catch (e) {
+        setTimeout(finish, fallbackTime);
+      }
+    }
+
+    // steps: [{ text, onStart }] を順番に読み上げる。cancelSpeechJa() で中断
+    function speakSequenceJa(steps, onDone = () => {}) {
+      const token = speechToken;
+      let index = 0;
+      const next = () => {
+        if (speechToken !== token) return;
+        if (index >= steps.length) {
+          onDone();
+          return;
+        }
+        const step = steps[index];
+        if (step.onStart) step.onStart();
+        speakJa(step.text, () => {
+          index++;
+          next();
+        });
+      };
+      next();
+    }
+
+    function cancelSpeechJa() {
+      speechToken++;
+      try {
+        if (window.speechSynthesis) speechSynthesis.cancel();
       } catch (e) {}
     }
 
@@ -1086,6 +1179,7 @@
       inputTotal = null;
       clearFeedbackMessage();
       stopCountingGuide();
+      cancelSpeechJa();
 
       document.getElementById('valLeft').textContent = '?';
       document.getElementById('valRight').textContent = '?';
@@ -1288,16 +1382,24 @@
         boxLeft.className = isLeftCorrect 
           ? `${baseClassesLeft} num-box-green text-green-700`
           : `${baseClassesLeft} num-box-yellow text-rose-600 border-rose-500 bg-rose-50`;
-        if (!isLeftCorrect && activeKeypadTarget === 'left') {
-          showHalfFeedback('left', inputLeft);
+        if (activeKeypadTarget === 'left') {
+          if (isLeftCorrect) {
+            speakJa(`${readNumberJa(leftCount)}たす`);
+          } else {
+            showHalfFeedback('left', inputLeft);
+          }
         }
       }
       if (inputRight !== null) {
         boxRight.className = isRightCorrect 
           ? `${baseClassesRight} num-box-green text-green-700`
           : `${baseClassesRight} num-box-blue text-rose-600 border-rose-500 bg-rose-50`;
-        if (!isRightCorrect && activeKeypadTarget === 'right') {
-          showHalfFeedback('right', inputRight);
+        if (activeKeypadTarget === 'right') {
+          if (isRightCorrect) {
+            speakJa(`${readNumberJa(rightCount)}は`);
+          } else {
+            showHalfFeedback('right', inputRight);
+          }
         }
       }
 
@@ -1325,9 +1427,11 @@
         currentState = STATE.COMPLETE;
         updateGuideMessage();
         
-        document.getElementById('mathSummaryText').innerHTML = `<span class="text-yellow-500">${leftCount}</span> + <span class="text-blue-500">${rightCount}</span> = <span class="text-green-600 text-3xl font-black ml-1">${expectedTotal}</span>`;
+        document.getElementById('mathSummaryText').innerHTML = `<span id="eqLeft" class="eq-part text-yellow-500">${leftCount}</span> <span id="eqPlus" class="eq-part">+</span> <span id="eqRight" class="eq-part text-blue-500">${rightCount}</span> <span id="eqEqual" class="eq-part">=</span> <span id="eqTotal" class="eq-part text-green-600 text-3xl font-black ml-1">${expectedTotal}</span>`;
         
         setTimeout(() => {
+          // 待機中にリセットされた場合は何もしない
+          if (currentState !== STATE.COMPLETE) return;
           // ダイアログを表示する際、確実に非表示用クラスを削除し、表示用クラスを追加
           const overlay = document.getElementById('clearOverlay');
           overlay.classList.remove('opacity-0', 'pointer-events-none');
@@ -1335,6 +1439,7 @@
           
           document.getElementById('clearModal').className = "bg-white rounded-3xl p-6 shadow-2xl border-8 border-green-400 text-center max-w-[85%] transform scale-100 transition-transform duration-700 pointer-events-auto";
           setClearOverlayInteractive(true);
+          announceEquation(expectedTotal);
           
           for (let i = 0; i < 50; i++) {
             particles.push({
@@ -1356,6 +1461,21 @@
         boxTotal.className = `${baseClassesTotal} num-box-purple text-rose-600 border-rose-500 bg-rose-50`;
         showTotalFeedback(inputTotal);
       }
+    }
+
+    // 結果発表：式をハイライトしながら「よんたすには、ろく」と読み上げる
+    function announceEquation(expectedTotal) {
+      const highlight = (ids) => {
+        document.querySelectorAll('#mathSummaryText .eq-part').forEach(el => {
+          el.classList.toggle('eq-highlight', ids.includes(el.id));
+        });
+      };
+      cancelSpeechJa();
+      speakSequenceJa([
+        { text: `${readNumberJa(leftCount)}たす`, onStart: () => highlight(['eqLeft', 'eqPlus']) },
+        { text: `${readNumberJa(rightCount)}は`, onStart: () => highlight(['eqRight', 'eqEqual']) },
+        { text: readNumberJa(expectedTotal), onStart: () => highlight(['eqTotal']) }
+      ], () => setTimeout(() => highlight([]), 600));
     }
 
     function hideOverlayToObserve() {
